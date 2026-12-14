@@ -85,13 +85,13 @@ class APIView(MethodView):
                     continue
                 if not getattr(cls_method, "operation", None):
                     continue
-                # Parse method
-                parse_method(uri, method, self.paths, cls_method.operation)
-                # Update operation_id
-                if not cls_method.operation.operationId:
-                    cls_method.operation.operationId = self.operation_id_callback(
+                # Keep generated IDs local to this route when a handler is reused.
+                operation = cls_method.operation.model_copy()
+                if not operation.operationId:
+                    operation.operationId = self.operation_id_callback(
                         name=cls_method.__qualname__, path=rule, method=method
                     )
+                parse_method(uri, method, self.paths, operation)
 
             # Convert route parameters from {param} to <param>
             _rule = uri.replace("{", "<").replace("}", ">")

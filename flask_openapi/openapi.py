@@ -1,6 +1,7 @@
 import os
 import posixpath
 import re
+from collections.abc import Iterator
 from importlib import import_module
 from importlib.metadata import entry_points
 from types import FunctionType
@@ -18,6 +19,7 @@ from .models import (
     ExternalDocumentation,
     Info,
     OpenAPISpec,
+    PathItem,
     RequestBody,
     Schema,
     SecurityScheme,
@@ -223,38 +225,54 @@ class OpenAPI(Flask):
 
         return self.spec_json
 
-    def _collect_api_views(self) -> None:
-        # Flask resolves blueprint prefixes and method restrictions on the registered rules.
-        for rule in self.url_map.iter_rules():
-            view_class = getattr(self.view_functions.get(rule.endpoint), "view_class", None)
-            if not isinstance(view_class, type) or not issubclass(view_class, APIView) or rule.websocket:
+    def add_url_rule(
+        self,
+        rule: str,
+        endpoint: str | None = None,
+        view_func: Callable | None = None,
+        provide_automatic_options: bool | None = None,
+        **options: Any,
+    ) -> None:
+        """Register a Flask rule and collect operations for APIView.as_view() handlers."""
+        # Flask consumes single-use method iterators during registration.
+        methods = options.get("methods")
+        if isinstance(methods, Iterator):
+            methods = options["methods"] = tuple(methods)
+        super().add_url_rule(rule, endpoint, view_func, provide_automatic_options, **options)
+        self.spec_json = {}
+
+        registered_view = self.view_functions.get(endpoint) if view_func is None and endpoint else view_func
+        view_class = getattr(registered_view, "view_class", None)
+        if not isinstance(view_class, type) or not issubclass(view_class, APIView) or options.get("websocket"):
+            return
+
+        if methods is None:
+            methods = getattr(view_func, "methods", None) or ("GET",)
+        required = getattr(view_func, "required_methods", ())
+        path = parse_rule(rule)
+        for method in sorted({m.upper() for m in (*methods, *required)}):
+            handler = getattr(view_class, method.lower(), None)
+            if not callable(handler) or getattr(self.paths.get(path), method.lower(), None):
+                continue
+            default_response = self.responses.get("default", {"description": "Handler response"})
+            if not hasattr(handler, "operation"):
+                self._collect_openapi_info(path, handler, method=method, responses={"default": default_response})
+                continue
+            if handler.operation is None:  # @api_view.doc(doc_ui=False)
                 continue
 
-            path = parse_rule(rule.rule)
-            for method in sorted(rule.methods or ()):
-                handler = getattr(view_class, method.lower(), None)
-                if not callable(handler) or getattr(self.paths.get(path), method.lower(), None):
-                    continue
-                default_response = self.responses.get("default", {"description": "Handler response"})
-                if not hasattr(handler, "operation"):
-                    self._collect_openapi_info(path, handler, method=method, responses={"default": default_response})
-                    continue
-                if handler.operation is None:  # @api_view.doc(doc_ui=False)
-                    continue
-
-                # A decorated handler can be registered under multiple URLs.
-                operation = handler.operation.model_copy()
-                operation.operationId = operation.operationId or self.operation_id_callback(
-                    name=handler.__name__, path=path, method=method
-                )
-                parse_and_store_tags(handler.operation_tags, self.tags, self.tag_names, operation)
-                self.components_schemas.update(handler.operation_schemas)
-                responses = {**self.responses, **(operation.responses or {"default": default_response})}
-                get_responses(responses, self.components_schemas, operation)
-                parse_method(path, method, self.paths, operation)
+            # A decorated handler can be registered under multiple URLs.
+            operation = handler.operation.model_copy()
+            operation.operationId = operation.operationId or self.operation_id_callback(
+                name=handler.__name__, path=path, method=method
+            )
+            parse_and_store_tags(handler.operation_tags, self.tags, self.tag_names, operation)
+            self.components_schemas.update(handler.operation_schemas)
+            responses = {**self.responses, **(operation.responses or {"default": default_response})}
+            get_responses(responses, self.components_schemas, operation)
+            parse_method(path, method, self.paths, operation)
 
     def generate_spec_json(self):
-        self._collect_api_views()
         if isinstance(self.info, dict):
             self.info = Info.model_validate(self.info)
         spec = OpenAPISpec(openapi=self.openapi_version, info=self.info, paths=self.paths)
@@ -308,6 +326,13 @@ class OpenAPI(Flask):
                     },
                 }
 
+    def _merge_paths(self, paths: dict[str, PathItem]) -> None:
+        # Keep other methods at the same URL without mutating a reusable blueprint or view.
+        for path, item in paths.items():
+            target = self.paths.setdefault(path, PathItem())
+            for field in item.model_fields_set:
+                setattr(target, field, getattr(item, field))
+
     def register_api(self, api: APIBlueprint, **options: Any) -> None:
         """
         Register an APIBlueprint.
@@ -337,7 +362,7 @@ class OpenAPI(Flask):
                 posixpath.join(url_prefix, k.lstrip("/")) if k else url_prefix: v for k, v in api.paths.items()
             }
             api.url_prefix = url_prefix
-        self.paths.update(**api.paths)
+        self._merge_paths(api.paths)
 
         # Update component schemas with the APIBlueprint's component schemas
         self.components_schemas.update(**api.components_schemas)
@@ -377,7 +402,7 @@ class OpenAPI(Flask):
                 posixpath.join(url_prefix, k.lstrip("/")) if k else url_prefix: v for k, v in api_view.paths.items()
             }
             api_view.url_prefix = url_prefix
-        self.paths.update(**api_view.paths)
+        self._merge_paths(api_view.paths)
 
         # Update component schemas with the APIView's component schemas
         self.components_schemas.update(**api_view.components_schemas)

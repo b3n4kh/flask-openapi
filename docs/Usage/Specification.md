@@ -4,9 +4,14 @@ If you need the complete Specification, go to http://127.0.0.1:5000/openapi/open
 
 ## Flask MethodView
 
-Subclass `APIView` and register it with `add_url_rule()` using `TaskList.as_view("tasks")`.
+Subclass `APIView` and pass `TaskList.as_view("tasks")` as the `view_func` argument to `add_url_rule()`.
+The app collects the methods when you add the rule or register its Flask blueprint.
+Plain Flask `MethodView` classes stay out of the specification.
+
 With `api_view = APIView()`, you can set operation fields on individual methods using
 `@api_view.doc(summary="List tasks", tags=[task_tag], operation_id="listTasks")`.
+If you reuse a method on multiple URLs, omit `operation_id` so each URL gets its own generated ID.
+
 When you set a summary, the docstring supplies the description unless you also set `description`.
 Without a summary, the first docstring line supplies it and any remaining lines supply the description.
 Use `@validate_request()` to pass [request models](Request.md) to the handler.

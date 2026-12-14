@@ -145,6 +145,7 @@ class APIView(MethodView):
             func.responses = responses
 
             if self.doc_ui is False or doc_ui is False:
+                func.operation = None
                 return func
 
             # Global response combines API responses
@@ -179,12 +180,14 @@ class APIView(MethodView):
             # Store tags
             parse_and_store_tags(tags, self.tags, self.tag_names, operation)
 
-            # Parse parameters
-            parse_parameters(func, components_schemas=self.components_schemas, operation=operation)
-
-            # Parse response
-            get_responses(combine_responses, self.components_schemas, operation)
+            # as_view() can register individual handlers without the rest of this registry.
+            schemas = {}
+            parse_parameters(func, components_schemas=schemas, operation=operation)
+            get_responses(combine_responses, schemas, operation)
+            self.components_schemas.update(schemas)
             func.operation = operation
+            func.operation_tags = tags
+            func.operation_schemas = schemas
 
             return func
 

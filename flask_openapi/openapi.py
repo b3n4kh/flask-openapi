@@ -223,7 +223,7 @@ class OpenAPI(Flask):
 
         return self.spec_json
 
-    def generate_spec_json(self):
+    def _collect_api_views(self) -> None:
         # Flask resolves blueprint prefixes and method restrictions on the registered rules.
         for rule in self.url_map.iter_rules():
             view_class = getattr(self.view_functions.get(rule.endpoint), "view_class", None)
@@ -235,9 +235,26 @@ class OpenAPI(Flask):
                 handler = getattr(view_class, method.lower(), None)
                 if not callable(handler) or getattr(self.paths.get(path), method.lower(), None):
                     continue
-                response = self.responses.get("default", {"description": "Handler response"})
-                self._collect_openapi_info(path, handler, method=method, responses={"default": response})
+                default_response = self.responses.get("default", {"description": "Handler response"})
+                if not hasattr(handler, "operation"):
+                    self._collect_openapi_info(path, handler, method=method, responses={"default": default_response})
+                    continue
+                if handler.operation is None:  # @api_view.doc(doc_ui=False)
+                    continue
 
+                # A decorated handler can be registered under multiple URLs.
+                operation = handler.operation.model_copy()
+                operation.operationId = operation.operationId or self.operation_id_callback(
+                    name=handler.__name__, path=path, method=method
+                )
+                parse_and_store_tags(handler.operation_tags, self.tags, self.tag_names, operation)
+                self.components_schemas.update(handler.operation_schemas)
+                responses = {**self.responses, **(operation.responses or {"default": default_response})}
+                get_responses(responses, self.components_schemas, operation)
+                parse_method(path, method, self.paths, operation)
+
+    def generate_spec_json(self):
+        self._collect_api_views()
         if isinstance(self.info, dict):
             self.info = Info.model_validate(self.info)
         spec = OpenAPISpec(openapi=self.openapi_version, info=self.info, paths=self.paths)

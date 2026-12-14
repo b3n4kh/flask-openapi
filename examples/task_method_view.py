@@ -3,11 +3,18 @@
 from flask import Blueprint
 from pydantic import BaseModel, Field
 
-from flask_openapi import APIView, OpenAPI, validate_request
+from flask_openapi import APIView, OpenAPI, Tag, validate_request
+
+api_view = APIView()
+task_tag = Tag(name="tasks", description="Task examples")
 
 
 class TaskBody(BaseModel):
     title: str = Field(min_length=1)
+
+
+class Task(TaskBody):
+    task_id: int
 
 
 class TaskPath(BaseModel):
@@ -19,12 +26,10 @@ class TaskList(APIView):
         """List demo tasks."""
         return []
 
-    # The first docstring line sets the summary. The rest sets the description.
+    @api_view.doc(summary="Preview a task", tags=[task_tag], operation_id="previewTask", responses={200: Task})
     @validate_request()
     def post(self, body: TaskBody):
-        """Preview a task.
-        Return a sample ID and the submitted title without saving the task.
-        """
+        """Return a sample ID and the submitted title without saving the task."""
         return {"task_id": 1, "title": body.title}
 
 
@@ -34,6 +39,7 @@ class TaskDetail(APIView):
         """Get a sample task by ID."""
         return {"task_id": path.task_id, "title": "Example task"}
 
+    @api_view.doc(responses={204: None})
     @validate_request()
     def delete(self, path: TaskPath):
         """Simulate deleting a task."""

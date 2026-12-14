@@ -39,9 +39,10 @@ from .utils import (
     parse_and_store_tags,
     parse_method,
     parse_parameters,
+    parse_rule,
     run_validate_response,
 )
-from .view import APIView, document_method_views
+from .view import APIView
 
 
 class OpenAPI(Flask):
@@ -153,7 +154,6 @@ class OpenAPI(Flask):
 
         # Initialize specification JSON
         self.spec_json: dict = {}
-        self._discover_method_views = False
 
     def _init_doc(self) -> None:
         """
@@ -223,16 +223,21 @@ class OpenAPI(Flask):
 
         return self.spec_json
 
-    def discover_method_views(self) -> None:
-        """Include registered Flask MethodViews in the OpenAPI specification.
-
-        Call during app setup. Discovery reads the final URL map when generating
-        the specification, including routes registered through Flask blueprints.
-        """
-        self._discover_method_views = True
-        self.spec_json = {}
-
     def generate_spec_json(self):
+        # Flask resolves blueprint prefixes and method restrictions on the registered rules.
+        for rule in self.url_map.iter_rules():
+            view_class = getattr(self.view_functions.get(rule.endpoint), "view_class", None)
+            if not isinstance(view_class, type) or not issubclass(view_class, APIView) or rule.websocket:
+                continue
+
+            path = parse_rule(rule.rule)
+            for method in sorted(rule.methods or ()):
+                handler = getattr(view_class, method.lower(), None)
+                if not callable(handler) or getattr(self.paths.get(path), method.lower(), None):
+                    continue
+                response = self.responses.get("default", {"description": "Handler response"})
+                self._collect_openapi_info(path, handler, method=method, responses={"default": response})
+
         if isinstance(self.info, dict):
             self.info = Info.model_validate(self.info)
         spec = OpenAPISpec(openapi=self.openapi_version, info=self.info, paths=self.paths)
@@ -264,13 +269,13 @@ class OpenAPI(Flask):
         spec.components = self.components
 
         # Convert spec to JSON
-        spec_json = spec.model_dump(mode="json", by_alias=True, exclude_none=True, warnings=False)
+        self.spec_json = spec.model_dump(mode="json", by_alias=True, exclude_none=True, warnings=False)
 
         # Update with OpenAPI extensions
-        spec_json.update(**self.openapi_extensions)
+        self.spec_json.update(**self.openapi_extensions)
 
         # Handle validation error response
-        for rule, path_item in spec_json["paths"].items():
+        for rule, path_item in self.spec_json["paths"].items():
             for http_method, operation in path_item.items():
                 if operation["responses"].get(self.validation_error_status):
                     continue
@@ -285,10 +290,6 @@ class OpenAPI(Flask):
                         }
                     },
                 }
-
-        if self._discover_method_views:
-            document_method_views(self, spec_json["paths"])
-        self.spec_json = spec_json
 
     def register_api(self, api: APIBlueprint, **options: Any) -> None:
         """

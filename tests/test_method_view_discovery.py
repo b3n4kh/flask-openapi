@@ -1,63 +1,24 @@
-from flask import Blueprint, request
-from flask.views import MethodView
+from openapi_spec_validator import validate
 
-from flask_openapi import OpenAPI
-
-
-class Task(MethodView):
-    openapi = {"delete": {"responses": {"204": {"description": "Deleted"}}}}
-
-    def get(self, task_id=None):
-        """Read tasks."""
-        return {"task_id": task_id}
-
-    def post(self):
-        return request.get_json()
-
-    def delete(self, task_id=None):
-        return "", 204
+from examples.task_method_view import app
 
 
-def test_blueprint_method_view_discovery():
-    app = OpenAPI(__name__)
-    tasks = Blueprint("tasks", __name__)
-    tasks.add_url_rule("", view_func=Task.as_view("tasks"))
-    tasks.add_url_rule("/<int:task_id>", view_func=Task.as_view("task"), methods=["GET", "DELETE"])
-    app.register_blueprint(tasks, url_prefix="/tasks")
-    assert app.api_doc["paths"] == {}
-
-    app.discover_method_views()
+def test_task_method_view():
     client = app.test_client()
-    paths = client.get("/openapi/openapi.json").json["paths"]
-    assert set(paths) == {"/tasks", "/tasks/{task_id}"}
-    assert set(paths["/tasks"]) == {"get", "post", "delete"}
-    detail = paths["/tasks/{task_id}"]
+    spec = client.get("/openapi/openapi.json").json
+    validate(spec)
+    paths = spec["paths"]
+    assert set(paths["/api/tasks"]) == {"get", "post"}
+    post = paths["/api/tasks"]["post"]
+    assert post["summary"] == "Preview a task."
+    assert post["description"] == "Return a sample ID and the submitted title without saving the task."
+    assert post["requestBody"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/TaskBody"}
+    detail = paths["/api/tasks/{task_id}"]
     assert set(detail) == {"get", "delete"}
-    assert detail["get"]["description"] == "Read tasks."
-    assert detail["get"]["parameters"] == [
-        {"name": "task_id", "in": "path", "required": True, "schema": {"type": "integer"}}
-    ]
-    assert detail["delete"]["responses"] == {"204": {"description": "Deleted"}}
-    assert len({op["operationId"] for item in paths.values() for op in item.values()}) == 5
-    assert client.get("/tasks/23").json == {"task_id": 23}
-    assert client.post("/tasks", json={"id": 1}).json == {"id": 1}
-    assert client.post("/tasks/23").status_code == 405
+    assert detail["get"]["parameters"][0]["name"] == "task_id"
 
-    app.discover_method_views()
-    assert app.api_doc["paths"] == paths
-
-
-def test_discovery_preserves_explicit_operations_and_uses_callback():
-    app = OpenAPI(__name__, operation_id_callback=lambda *, name, path, method: f"{name}:{method}:{path}")
-    app.discover_method_views()
-
-    @app.get("/tasks", operation_id="listTasks", summary="Explicit documentation")
-    def list_tasks():
-        return []
-
-    app.add_url_rule("/tasks", view_func=Task.as_view("tasks"), methods=["GET", "POST"])
-    ops = app.api_doc["paths"]["/tasks"]
-    assert ops["get"]["operationId"] == "listTasks"
-    assert ops["get"]["summary"] == "Explicit documentation"
-    assert ops["post"]["operationId"] == "tasks:POST:/tasks"
-    assert ops["post"]["responses"] == {"default": {"description": "Handler response"}}
+    assert client.get("/api/tasks").json == []
+    assert client.post("/api/tasks", json={"title": "Test"}).json == {"task_id": 1, "title": "Test"}
+    assert client.post("/api/tasks", json={"title": ""}).status_code == 422
+    assert client.get("/api/tasks/23").json["task_id"] == 23
+    assert client.delete("/api/tasks/23").status_code == 204

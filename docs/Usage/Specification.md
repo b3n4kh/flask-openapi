@@ -70,7 +70,7 @@ from flask_openapi import OpenAPI, APIBlueprint
 
 info = Info(title='book API', version='1.0.0')
 app = OpenAPI(__name__, info=info)
-api = APIBlueprint('/book', __name__, url_prefix='/api')
+api = APIBlueprint("book", __name__, url_prefix="/api")
 
 if __name__ == '__main__':
     app.run()
@@ -176,14 +176,13 @@ class Unauthorized(BaseModel):
 
 
 api = APIBlueprint(
-    "/book",
+    "book",
     __name__,
     url_prefix="/api",
     abp_responses={401: Unauthorized}
 )
 
 api_view = APIView(
-    "/book",
     view_responses={401: Unauthorized}
 )
 
@@ -195,7 +194,7 @@ def endpoint():
 
 ## doc_ui
 
-You can pass `doc_ui=False` to disable the `OpenAPI spec` when init [`OpenAPI`](../Reference/OpenAPI.md).
+You can pass `doc_ui=False` to disable the documentation UI and OpenAPI collection when initializing [`OpenAPI`](../Reference/OpenAPI.md).
 
 ```python
 app = OpenAPI(__name__, info=info, doc_ui=False)
@@ -204,9 +203,9 @@ app = OpenAPI(__name__, info=info, doc_ui=False)
 You can also use `doc_ui` in endpoint or when initializing [`APIBlueprint`](../Reference/APIBlueprint.md) or [
 `APIView`](../Reference/APIView.md).
 
-```python hl_lines="4 9"
+```python hl_lines="4 10"
 api = APIBlueprint(
-    '/book',
+    "book",
     __name__,
     doc_ui=False
 )
@@ -293,8 +292,13 @@ and `validation_error_callback`.
   the validation_error_model. Receive `ValidationError` and return `Flask Response`.
 
 ```python
+import json
+
+from flask import current_app, make_response
 from flask.wrappers import Response as FlaskResponse
 from pydantic import BaseModel, ValidationError
+
+from flask_openapi import OpenAPI
 
 
 class ValidationErrorModel(BaseModel):
@@ -303,8 +307,11 @@ class ValidationErrorModel(BaseModel):
 
 
 def validation_error_callback(e: ValidationError) -> FlaskResponse:
-    validation_error_object = ValidationErrorModel(code="400", message=e.json())
-    response = make_response(validation_error_object.json())
+    validation_error_object = ValidationErrorModel(
+        code="400",
+        message=json.dumps(e.errors(), ensure_ascii=False),
+    )
+    response = make_response(validation_error_object.model_dump_json())
     response.headers["Content-Type"] = "application/json"
     response.status_code = getattr(current_app, "validation_error_status", 422)
     return response
@@ -314,6 +321,6 @@ app = OpenAPI(
     __name__,
     validation_error_status=400,
     validation_error_model=ValidationErrorModel,
-    validation_error_callback=validation_error_callback
+    validation_error_callback=validation_error_callback,
 )
 ```
